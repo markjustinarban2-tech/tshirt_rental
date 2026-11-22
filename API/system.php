@@ -1,41 +1,70 @@
 <?php
-header('Access-Control-Allow-Origin: *');
 header('Content-Type: application/json');
+header('Access-Control-Allow-Origin: *');
 
-require_once '../Class/RentalSystem.php';
+require_once __DIR__ . '/../Class/RentalSystem.php';
 
 $system = new RentalSystem();
-$op = $_POST['op'] ?? '';
+$op = $_POST['op'] ?? $_GET['op'] ?? '';
 
 switch ($op) {
     case 'login':
-        echo $system->login($_POST['username'], $_POST['pw']);
+        echo $system->login($_POST['username'] ?? '', $_POST['pw'] ?? '');
         break;
-    case 'dashboard_stats':
-        echo $system->getDashboardStats();
-        break;
-    case 'display_items':
-        echo $system->displayItems();
-        break;
-    case 'add_item':
-        // Receives text parameters and $_FILES
-        echo $system->addItemWithImage(
-            $_POST['category_id'],
-            $_POST['name'],
-            $_POST['size'],
-            $_POST['color'],
-            $_POST['price'],
+
+    case 'register':
+        echo $system->register(
+            $_POST['full_name'] ?? $_POST['FullName'] ?? '',
+            $_POST['username'] ?? '',
+            $_POST['pw'] ?? $_POST['password'] ?? '',
+            $_POST['role'] ?? 'customer',
             $_FILES
         );
         break;
+
+    case 'dashboard_stats':
+        echo $system->getDashboardStats();
+        break;
+
+    case 'display_items':
+        echo $system->displayItems();
+        break;
+
+    case 'add_item':
+        echo $system->addItemWithImage(
+            $_POST['category_id'] ?? 1,
+            $_POST['name'] ?? '',
+            $_POST['size'] ?? 'M',
+            $_POST['color'] ?? 'Black',
+            $_POST['price'] ?? 0,
+            $_FILES,
+            $_POST['quantity'] ?? 10
+        );
+        break;
+
     case 'delete_item':
-        echo $system->deleteItem($_POST['id']);
+        echo $system->deleteItem($_POST['id'] ?? 0);
         break;
+
     case 'place_order':
-        echo $system->placeOrder($_POST['username'], $_POST['item_id'], $_POST['rental_days'], $_POST['total_price']);
+        echo $system->placeOrder(
+            $_POST['username'] ?? '',
+            $_POST['item_id'] ?? 0,
+            $_POST['rental_days'] ?? 1,
+            $_POST['total_price'] ?? 0
+        );
         break;
+
+    case 'display_orders':
+        echo $system->displayOrders($_POST['username'] ?? null);
+        break;
+
+    case 'update_order_status':
+        echo $system->updateOrderStatus($_POST['order_id'] ?? 0, $_POST['status'] ?? 'New');
+        break;
+
     default:
-        echo json_encode(['error' => 'Invalid operation']);
+        echo json_encode(['success' => false, 'message' => 'Unknown operation: ' . $op]);
         break;
 }
 ?>
