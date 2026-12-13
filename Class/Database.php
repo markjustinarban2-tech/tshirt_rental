@@ -3,14 +3,23 @@ class Database {
     protected $conn;
 
     public function __construct() {
-        $envPath = __DIR__ . '/../.env';
-        $env = file_exists($envPath) ? parse_ini_file($envPath) : [];
+        $envFile = __DIR__ . "/../.env";
+        $env = file_exists($envFile) ? parse_ini_file($envFile) : [];
 
-        $host = getenv('HOST') ?: ($_ENV['HOST'] ?? ($_SERVER['HOST'] ?? ($env['HOST'] ?? '')));
-        $port = (int)(getenv('PORT') ?: ($_ENV['PORT'] ?? ($_SERVER['PORT'] ?? ($env['PORT'] ?? 21203))));
-        $db   = getenv('DB')   ?: ($_ENV['DB']   ?? ($_SERVER['DB']   ?? ($env['DB']   ?? '')));
-        $user = getenv('USER') ?: ($_ENV['USER'] ?? ($_SERVER['USER'] ?? ($env['USER'] ?? '')));
-        $pass = getenv('PASS') ?: ($_ENV['PASS'] ?? ($_SERVER['PASS'] ?? ($env['PASS'] ?? '')));
+        foreach (['HOST', 'PORT', 'DB_PORT', 'DB', 'USER', 'PASS'] as $key) {
+            if (!isset($env[$key]) || $env[$key] === '') {
+                $val = getenv($key);
+                if ($val !== false && $val !== '') {
+                    $env[$key] = $val;
+                }
+            }
+        }
+
+        $host = $env['HOST'] ?? '';
+        $port = isset($env['DB_PORT']) ? (int)$env['DB_PORT'] : (isset($env['PORT']) ? (int)$env['PORT'] : 21203);
+        $db   = $env['DB'] ?? '';
+        $user = $env['USER'] ?? '';
+        $pass = $env['PASS'] ?? '';
 
         $caCertPath = __DIR__ . '/ca.pem';
 
