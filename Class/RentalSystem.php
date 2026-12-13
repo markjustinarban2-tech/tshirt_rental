@@ -200,6 +200,27 @@ class RentalSystem extends Database {
         $rental_days = (int)$rental_days;
         $total_price = (float)$total_price;
 
+        $checkSql = "SELECT quantity FROM items WHERE id = ? LIMIT 1";
+        $checkStmt = $this->conn->prepare($checkSql);
+        $checkStmt->bind_param("i", $item_id);
+        $checkStmt->execute();
+        $itemRow = $checkStmt->get_result()->fetch_assoc();
+        $checkStmt->close();
+
+        if (!$itemRow) {
+            return json_encode([
+                'success' => false,
+                'message' => 'T-shirt item not found.'
+            ]);
+        }
+
+        if ((int)($itemRow['quantity'] ?? 0) <= 0) {
+            return json_encode([
+                'success' => false,
+                'message' => 'This t-shirt is currently out of stock.'
+            ]);
+        }
+
         $sql = "INSERT INTO orders (username, item_id, rental_days, total_price, status)
                 VALUES (?, ?, ?, ?, 'New')";
         $stmt = $this->conn->prepare($sql);
@@ -252,6 +273,24 @@ class RentalSystem extends Database {
         $stmt->close();
 
         return json_encode(['success' => $success]);
+    }
+
+    // 5b. Update Item Stock (Admin)
+    public function updateItemStock($id, $quantity) {
+        $id = (int)$id;
+        $quantity = max(0, (int)$quantity);
+
+        $sql = "UPDATE items SET quantity = ? WHERE id = ?";
+        $stmt = $this->conn->prepare($sql);
+        $stmt->bind_param("ii", $quantity, $id);
+        $success = $stmt->execute();
+        $stmt->close();
+
+        return json_encode([
+            'success' => $success,
+            'message' => $success ? 'Stock updated!' : 'Failed to update stock.',
+            'quantity' => $quantity
+        ]);
     }
 }
 ?>

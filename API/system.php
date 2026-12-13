@@ -66,5 +66,9 @@ switch ($op) {
     default:
         echo json_encode(['success' => false, 'message' => 'Unknown operation: ' . $op]);
         break;
+    
+    case 'update_stock':
+    echo $system->updateItemStock($_POST['id'] ?? 0, $_POST['quantity'] ?? 0);
+    break;
 }
 ?>
