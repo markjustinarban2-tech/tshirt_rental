@@ -206,7 +206,7 @@ class RentalSystem extends Database {
     // 2. Admin Dashboard Stats
     public function getDashboardStats() {
         $total = $this->conn->query("SELECT COUNT(*) as count FROM orders")->fetch_assoc()['count'] ?? 0;
-        $new = $this->conn->query("SELECT COUNT(*) as count FROM orders WHERE status='New'")->fetch_assoc()['count'] ?? 0;
+        $new = $this->conn->query("SELECT COUNT(*) as count FROM orders WHERE status IN ('Pending', 'New')")->fetch_assoc()['count'] ?? 0;
         $packed = $this->conn->query("SELECT COUNT(*) as count FROM orders WHERE status='Packed'")->fetch_assoc()['count'] ?? 0;
         $dispatched = $this->conn->query("SELECT COUNT(*) as count FROM orders WHERE status='Dispatched'")->fetch_assoc()['count'] ?? 0;
 
@@ -402,9 +402,9 @@ class RentalSystem extends Database {
         ]);
     }
 
-    // 6. Place Order (Customer)
+    // 6. Place Order (Customer) - Creates a 'Pending' order without deducting stock yet
     public function placeOrder($username, $item_id, $rental_days, $total_price) {
-        $username = trim($username);
+        $username = trim((string)$username);
         $item_id = (int)$item_id;
         $rental_days = max(1, (int)$rental_days);
 
@@ -440,52 +440,27 @@ class RentalSystem extends Database {
         $rate = (float)($itemRow['price_per_day'] ?? 0);
         $computedTotal = $rate > 0 ? round($rate * $rental_days, 2) : max(0, (float)$total_price);
 
-        $this->conn->begin_transaction();
-        try {
-            $deductSql = "UPDATE items SET quantity = quantity - 1 WHERE id = ? AND quantity > 0";
-            $deductStmt = $this->conn->prepare($deductSql);
-            $deductStmt->bind_param("i", $item_id);
-            $deductStmt->execute();
-            $affectedStock = $deductStmt->affected_rows;
-            $deductStmt->close();
+        $sql = "INSERT INTO orders (username, item_id, rental_days, total_price, status)
+                VALUES (?, ?, ?, ?, 'Pending')";
+        $stmt = $this->conn->prepare($sql);
+        $stmt->bind_param("siid", $username, $item_id, $rental_days, $computedTotal);
+        $success = $stmt->execute();
+        $stmt->close();
 
-            if ($affectedStock <= 0) {
-                $this->conn->rollback();
-                return $this->jsonResponse([
-                    'success' => false,
-                    'message' => 'This t-shirt just ran out of stock.'
-                ]);
-            }
-
-            $sql = "INSERT INTO orders (username, item_id, rental_days, total_price, status)
-                    VALUES (?, ?, ?, ?, 'New')";
-            $stmt = $this->conn->prepare($sql);
-            $stmt->bind_param("siid", $username, $item_id, $rental_days, $computedTotal);
-            $success = $stmt->execute();
-            $stmt->close();
-
-            if (!$success) {
-                $this->conn->rollback();
-                return $this->jsonResponse([
-                    'success' => false,
-                    'message' => 'Failed to place order.'
-                ]);
-            }
-
-            $this->conn->commit();
-            return $this->jsonResponse([
-                'success' => true,
-                'message' => 'Rental order placed!',
-                'total_price' => $computedTotal,
-                'remaining_stock' => $currentStock - 1
-            ]);
-        } catch (Throwable $e) {
-            $this->conn->rollback();
+        if (!$success) {
             return $this->jsonResponse([
                 'success' => false,
-                'message' => 'Failed to place order.'
+                'message' => 'Failed to submit rental request.'
             ]);
         }
+
+        return $this->jsonResponse([
+            'success' => true,
+            'message' => 'Rental request sent! Status: Pending admin confirmation.',
+            'status' => 'Pending',
+            'total_price' => $computedTotal,
+            'remaining_stock' => $currentStock
+        ]);
     }
 
     // 7. Display Orders (All for Admin or filtered by username for Customer)
@@ -520,10 +495,10 @@ class RentalSystem extends Database {
         return $this->jsonResponse($orders);
     }
 
-    // 8. Update Order Status (Admin)
+    // 8. Update Order Status (Admin / Cancel) - Deducts stock on confirmation; restores if returned/cancelled after deduction
     public function updateOrderStatus($order_id, $status) {
         $order_id = (int)$order_id;
-        $status = trim($status);
+        $status = trim((string)$status);
 
         $getSql = "SELECT item_id, status FROM orders WHERE id = ? LIMIT 1";
         $getStmt = $this->conn->prepare($getSql);
@@ -536,19 +511,42 @@ class RentalSystem extends Database {
             return $this->jsonResponse(['success' => false, 'message' => 'Order not found.']);
         }
 
-        $prevStatus = $orderRow['status'] ?? '';
+        $prevStatus = trim((string)($orderRow['status'] ?? 'Pending'));
         $itemId = (int)($orderRow['item_id'] ?? 0);
+
+        $deductedStatuses = ['Confirmed', 'Accepted', 'Packed', 'Dispatched', 'Rented', 'Returned'];
+        $restoredStatuses = ['Returned', 'Cancelled', 'Rejected'];
+
+        $wasDeducted = in_array($prevStatus, $deductedStatuses, true);
+        $willBeDeducted = in_array($status, $deductedStatuses, true);
+        $willBeRestored = in_array($status, $restoredStatuses, true);
 
         $this->conn->begin_transaction();
         try {
+            if (!$wasDeducted && $willBeDeducted && $itemId > 0) {
+                $deductSql = "UPDATE items SET quantity = quantity - 1 WHERE id = ? AND quantity > 0";
+                $deductStmt = $this->conn->prepare($deductSql);
+                $deductStmt->bind_param("i", $itemId);
+                $deductStmt->execute();
+                $affected = $deductStmt->affected_rows;
+                $deductStmt->close();
+
+                if ($affected <= 0) {
+                    $this->conn->rollback();
+                    return $this->jsonResponse([
+                        'success' => false,
+                        'message' => 'Cannot confirm: item is out of stock.'
+                    ]);
+                }
+            }
+
             $sql = "UPDATE orders SET status = ? WHERE id = ?";
             $stmt = $this->conn->prepare($sql);
             $stmt->bind_param("si", $status, $order_id);
             $success = $stmt->execute();
             $stmt->close();
 
-            $restoredStatuses = ['Returned', 'Cancelled'];
-            if ($success && $itemId > 0 && in_array($status, $restoredStatuses, true) && !in_array($prevStatus, $restoredStatuses, true)) {
+            if ($success && $itemId > 0 && $wasDeducted && $willBeRestored && !in_array($prevStatus, $restoredStatuses, true)) {
                 $restoreSql = "UPDATE items SET quantity = quantity + 1 WHERE id = ?";
                 $restoreStmt = $this->conn->prepare($restoreSql);
                 $restoreStmt->bind_param("i", $itemId);
@@ -559,11 +557,12 @@ class RentalSystem extends Database {
             $this->conn->commit();
             return $this->jsonResponse([
                 'success' => $success,
-                'status' => $status
+                'status' => $status,
+                'message' => 'Order status updated to ' . $status
             ]);
         } catch (Throwable $e) {
             $this->conn->rollback();
-            return $this->jsonResponse(['success' => false]);
+            return $this->jsonResponse(['success' => false, 'message' => 'Failed to update status.']);
         }
     }
 }
