@@ -3,6 +3,13 @@ require_once 'Database.php';
 
 class RentalSystem extends Database {
 
+    private function jsonResponse($payload) {
+        if (ob_get_level() > 0) {
+            ob_clean();
+        }
+        return json_encode($payload);
+    }
+
     private function getUploadsBaseUrl() {
         $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
             || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
@@ -23,7 +30,7 @@ class RentalSystem extends Database {
         $data = $stmt->get_result();
 
         if ($row = $data->fetch_assoc()) {
-            return json_encode([
+            return $this->jsonResponse([
                 'success' => true,
                 'message' => 'Login Successful!',
                 'username' => $row['username'],
@@ -31,7 +38,7 @@ class RentalSystem extends Database {
                 'FullName' => $row['FullName']
             ]);
         } else {
-            return json_encode([
+            return $this->jsonResponse([
                 'success' => false,
                 'message' => 'Invalid Credentials'
             ]);
@@ -45,7 +52,7 @@ class RentalSystem extends Database {
         $role = strtolower(trim($role)) === 'admin' ? 'customer' : (trim($role) ?: 'customer');
 
         if ($fullName === '' || $username === '' || $pass === '') {
-            return json_encode([
+            return $this->jsonResponse([
                 'success' => false,
                 'message' => 'Full name, username, and password are required.'
             ]);
@@ -59,7 +66,7 @@ class RentalSystem extends Database {
 
         if ($checkStmt->num_rows > 0) {
             $checkStmt->close();
-            return json_encode([
+            return $this->jsonResponse([
                 'success' => false,
                 'message' => 'Username is already taken.'
             ]);
@@ -70,7 +77,7 @@ class RentalSystem extends Database {
         if (isset($file['avatar']) && $file['avatar']['error'] == 0) {
             $targetDir = __DIR__ . "/../uploads/avatars/";
             if (!is_dir($targetDir)) {
-                mkdir($targetDir, 0777, true);
+                mkdir($targetDir, 0775, true);
             }
             $ext = strtolower(pathinfo($file['avatar']['name'], PATHINFO_EXTENSION)) ?: 'jpg';
             $avatarName = "avatar_" . time() . "_" . uniqid() . "." . $ext;
@@ -84,7 +91,7 @@ class RentalSystem extends Database {
         $stmt->close();
 
         if ($ok) {
-            return json_encode([
+            return $this->jsonResponse([
                 'success' => true,
                 'message' => 'Account created! You can now log in.',
                 'username' => $username,
@@ -94,7 +101,7 @@ class RentalSystem extends Database {
             ]);
         }
 
-        return json_encode([
+        return $this->jsonResponse([
             'success' => false,
             'message' => 'Failed to create account.'
         ]);
@@ -107,7 +114,7 @@ class RentalSystem extends Database {
         $packed = $this->conn->query("SELECT COUNT(*) as count FROM orders WHERE status='Packed'")->fetch_assoc()['count'] ?? 0;
         $dispatched = $this->conn->query("SELECT COUNT(*) as count FROM orders WHERE status='Dispatched'")->fetch_assoc()['count'] ?? 0;
 
-        return json_encode([
+        return $this->jsonResponse([
             'total_orders' => (int)$total,
             'new_orders' => (int)$new,
             'packed_orders' => (int)$packed,
@@ -141,7 +148,7 @@ class RentalSystem extends Database {
                 $items[] = $row;
             }
         }
-        return json_encode($items);
+        return $this->jsonResponse($items);
     }
 
     // 4. Add Item with Image Upload
@@ -151,7 +158,7 @@ class RentalSystem extends Database {
         if (isset($file['image']) && $file['image']['error'] == 0) {
             $targetDir = __DIR__ . "/../uploads/";
             if (!is_dir($targetDir)) {
-                mkdir($targetDir, 0777, true);
+                mkdir($targetDir, 0775, true);
             }
             $ext = strtolower(pathinfo($file['image']['name'], PATHINFO_EXTENSION)) ?: 'jpg';
             $imageName = time() . "_" . uniqid() . "." . $ext;
@@ -161,8 +168,8 @@ class RentalSystem extends Database {
         }
 
         $category_id = (int)$category_id;
-        $price = (float)$price;
-        $quantity = (int)$quantity;
+        $price = max(0, (float)$price);
+        $quantity = max(0, (int)$quantity);
 
         $sql = "INSERT INTO items (category_id, name, size, color, price_per_day, quantity, image)
                 VALUES (?, ?, ?, ?, ?, ?, ?)";
@@ -175,7 +182,7 @@ class RentalSystem extends Database {
             ? $this->getUploadsBaseUrl() . rawurlencode($imageName)
             : '';
 
-        return json_encode([
+        return $this->jsonResponse([
             'success' => $success,
             'message' => $success ? 'T-shirt published!' : 'Failed to save item.',
             'image' => $imageName,
@@ -191,88 +198,7 @@ class RentalSystem extends Database {
         $stmt->bind_param("i", $id);
         $success = $stmt->execute();
         $stmt->close();
-        return json_encode(['success' => $success]);
-    }
-
-    // 6. Place Order (Customer)
-    public function placeOrder($username, $item_id, $rental_days, $total_price) {
-        $item_id = (int)$item_id;
-        $rental_days = (int)$rental_days;
-        $total_price = (float)$total_price;
-
-        $checkSql = "SELECT quantity FROM items WHERE id = ? LIMIT 1";
-        $checkStmt = $this->conn->prepare($checkSql);
-        $checkStmt->bind_param("i", $item_id);
-        $checkStmt->execute();
-        $itemRow = $checkStmt->get_result()->fetch_assoc();
-        $checkStmt->close();
-
-        if (!$itemRow) {
-            return json_encode([
-                'success' => false,
-                'message' => 'T-shirt item not found.'
-            ]);
-        }
-
-        if ((int)($itemRow['quantity'] ?? 0) <= 0) {
-            return json_encode([
-                'success' => false,
-                'message' => 'This t-shirt is currently out of stock.'
-            ]);
-        }
-
-        $sql = "INSERT INTO orders (username, item_id, rental_days, total_price, status)
-                VALUES (?, ?, ?, ?, 'New')";
-        $stmt = $this->conn->prepare($sql);
-        $stmt->bind_param("siid", $username, $item_id, $rental_days, $total_price);
-        $success = $stmt->execute();
-        $stmt->close();
-
-        return json_encode([
-            'success' => $success,
-            'message' => $success ? 'Rental order placed!' : 'Failed to place order.'
-        ]);
-    }
-
-    // 7. Display Orders (All for Admin or filtered by username for Customer)
-    public function displayOrders($username = null) {
-        if ($username !== null && trim($username) !== '') {
-            $u = trim($username);
-            $sql = "SELECT o.*, i.name AS item_name
-                    FROM orders o
-                    LEFT JOIN items i ON o.item_id = i.id
-                    WHERE o.username = ?
-                    ORDER BY o.id DESC";
-            $stmt = $this->conn->prepare($sql);
-            $stmt->bind_param("s", $u);
-            $stmt->execute();
-            $res = $stmt->get_result();
-        } else {
-            $sql = "SELECT o.*, i.name AS item_name
-                    FROM orders o
-                    LEFT JOIN items i ON o.item_id = i.id
-                    ORDER BY o.id DESC";
-            $res = $this->conn->query($sql);
-        }
-
-        $orders = [];
-        while ($row = $res->fetch_assoc()) {
-            $orders[] = $row;
-        }
-        return json_encode($orders);
-    }
-
-    // 8. Update Order Status (Admin)
-    public function updateOrderStatus($order_id, $status) {
-        $order_id = (int)$order_id;
-        $status = trim($status);
-        $sql = "UPDATE orders SET status = ? WHERE id = ?";
-        $stmt = $this->conn->prepare($sql);
-        $stmt->bind_param("si", $status, $order_id);
-        $success = $stmt->execute();
-        $stmt->close();
-
-        return json_encode(['success' => $success]);
+        return $this->jsonResponse(['success' => $success]);
     }
 
     // 5b. Update Item Stock (Admin)
@@ -286,11 +212,245 @@ class RentalSystem extends Database {
         $success = $stmt->execute();
         $stmt->close();
 
-        return json_encode([
+        return $this->jsonResponse([
             'success' => $success,
             'message' => $success ? 'Stock updated!' : 'Failed to update stock.',
             'quantity' => $quantity
         ]);
+    }
+
+    // 5c. Edit / Update Full Item Details (Admin)
+    public function updateItem($id, $category_id, $name, $size, $color, $price, $quantity, $file = []) {
+        $id = (int)$id;
+        $category_id = (int)$category_id;
+        $name = trim($name);
+        $size = trim($size);
+        $color = trim($color);
+        $price = max(0, (float)$price);
+        $quantity = max(0, (int)$quantity);
+
+        if ($id <= 0 || $name === '') {
+            return $this->jsonResponse([
+                'success' => false,
+                'message' => 'Valid item ID and name are required.'
+            ]);
+        }
+
+        $getSql = "SELECT image FROM items WHERE id = ? LIMIT 1";
+        $getStmt = $this->conn->prepare($getSql);
+        $getStmt->bind_param("i", $id);
+        $getStmt->execute();
+        $existing = $getStmt->get_result()->fetch_assoc();
+        $getStmt->close();
+
+        if (!$existing) {
+            return $this->jsonResponse([
+                'success' => false,
+                'message' => 'T-shirt item not found.'
+            ]);
+        }
+
+        $imageName = $existing['image'] ?: 'default.png';
+
+        if (isset($file['image']) && $file['image']['error'] == 0) {
+            $targetDir = __DIR__ . "/../uploads/";
+            if (!is_dir($targetDir)) {
+                mkdir($targetDir, 0775, true);
+            }
+            $ext = strtolower(pathinfo($file['image']['name'], PATHINFO_EXTENSION)) ?: 'jpg';
+            $newImageName = time() . "_" . uniqid() . "." . $ext;
+            if (move_uploaded_file($file['image']['tmp_name'], $targetDir . $newImageName)) {
+                if ($imageName !== '' && $imageName !== 'default.png' && file_exists($targetDir . $imageName)) {
+                    @unlink($targetDir . $imageName);
+                }
+                $imageName = $newImageName;
+            }
+        }
+
+        $sql = "UPDATE items
+                SET category_id = ?, name = ?, size = ?, color = ?, price_per_day = ?, quantity = ?, image = ?
+                WHERE id = ?";
+        $stmt = $this->conn->prepare($sql);
+        $stmt->bind_param("isssdisi", $category_id, $name, $size, $color, $price, $quantity, $imageName, $id);
+        $success = $stmt->execute();
+        $stmt->close();
+
+        $imageUrl = ($imageName !== '' && $imageName !== 'default.png')
+            ? $this->getUploadsBaseUrl() . rawurlencode($imageName)
+            : '';
+
+        return $this->jsonResponse([
+            'success' => $success,
+            'message' => $success ? 'T-shirt updated!' : 'Failed to update t-shirt.',
+            'image' => $imageName,
+            'image_url' => $imageUrl
+        ]);
+    }
+
+    // 6. Place Order (Customer)
+    public function placeOrder($username, $item_id, $rental_days, $total_price) {
+        $username = trim($username);
+        $item_id = (int)$item_id;
+        $rental_days = max(1, (int)$rental_days);
+
+        if ($username === '' || $item_id <= 0) {
+            return $this->jsonResponse([
+                'success' => false,
+                'message' => 'Invalid user or t-shirt selection.'
+            ]);
+        }
+
+        $checkSql = "SELECT quantity, price_per_day FROM items WHERE id = ? LIMIT 1";
+        $checkStmt = $this->conn->prepare($checkSql);
+        $checkStmt->bind_param("i", $item_id);
+        $checkStmt->execute();
+        $itemRow = $checkStmt->get_result()->fetch_assoc();
+        $checkStmt->close();
+
+        if (!$itemRow) {
+            return $this->jsonResponse([
+                'success' => false,
+                'message' => 'T-shirt item not found.'
+            ]);
+        }
+
+        $currentStock = (int)($itemRow['quantity'] ?? 0);
+        if ($currentStock <= 0) {
+            return $this->jsonResponse([
+                'success' => false,
+                'message' => 'This t-shirt is currently out of stock.'
+            ]);
+        }
+
+        $rate = (float)($itemRow['price_per_day'] ?? 0);
+        $computedTotal = $rate > 0 ? round($rate * $rental_days, 2) : max(0, (float)$total_price);
+
+        $this->conn->begin_transaction();
+        try {
+            $deductSql = "UPDATE items SET quantity = quantity - 1 WHERE id = ? AND quantity > 0";
+            $deductStmt = $this->conn->prepare($deductSql);
+            $deductStmt->bind_param("i", $item_id);
+            $deductStmt->execute();
+            $affectedStock = $deductStmt->affected_rows;
+            $deductStmt->close();
+
+            if ($affectedStock <= 0) {
+                $this->conn->rollback();
+                return $this->jsonResponse([
+                    'success' => false,
+                    'message' => 'This t-shirt just ran out of stock.'
+                ]);
+            }
+
+            $sql = "INSERT INTO orders (username, item_id, rental_days, total_price, status)
+                    VALUES (?, ?, ?, ?, 'New')";
+            $stmt = $this->conn->prepare($sql);
+            $stmt->bind_param("siid", $username, $item_id, $rental_days, $computedTotal);
+            $success = $stmt->execute();
+            $stmt->close();
+
+            if (!$success) {
+                $this->conn->rollback();
+                return $this->jsonResponse([
+                    'success' => false,
+                    'message' => 'Failed to place order.'
+                ]);
+            }
+
+            $this->conn->commit();
+            return $this->jsonResponse([
+                'success' => true,
+                'message' => 'Rental order placed!',
+                'total_price' => $computedTotal,
+                'remaining_stock' => $currentStock - 1
+            ]);
+        } catch (Throwable $e) {
+            $this->conn->rollback();
+            return $this->jsonResponse([
+                'success' => false,
+                'message' => 'Failed to place order.'
+            ]);
+        }
+    }
+
+    // 7. Display Orders (All for Admin or filtered by username for Customer)
+    public function displayOrders($username = null) {
+        $baseUrl = $this->getUploadsBaseUrl();
+        if ($username !== null && trim($username) !== '') {
+            $u = trim($username);
+            $sql = "SELECT o.*, i.name AS item_name, i.image AS item_image, i.size AS item_size, i.color AS item_color, i.price_per_day
+                    FROM orders o
+                    LEFT JOIN items i ON o.item_id = i.id
+                    WHERE o.username = ?
+                    ORDER BY o.id DESC";
+            $stmt = $this->conn->prepare($sql);
+            $stmt->bind_param("s", $u);
+            $stmt->execute();
+            $res = $stmt->get_result();
+        } else {
+            $sql = "SELECT o.*, i.name AS item_name, i.image AS item_image, i.size AS item_size, i.color AS item_color, i.price_per_day
+                    FROM orders o
+                    LEFT JOIN items i ON o.item_id = i.id
+                    ORDER BY o.id DESC";
+            $res = $this->conn->query($sql);
+        }
+
+        $orders = [];
+        while ($row = $res->fetch_assoc()) {
+            $img = trim($row['item_image'] ?? '');
+            $row['item_image_url'] = ($img !== '' && $img !== 'default.png')
+                ? $baseUrl . rawurlencode($img)
+                : '';
+            $orders[] = $row;
+        }
+        return $this->jsonResponse($orders);
+    }
+
+    // 8. Update Order Status (Admin)
+    public function updateOrderStatus($order_id, $status) {
+        $order_id = (int)$order_id;
+        $status = trim($status);
+
+        $getSql = "SELECT item_id, status FROM orders WHERE id = ? LIMIT 1";
+        $getStmt = $this->conn->prepare($getSql);
+        $getStmt->bind_param("i", $order_id);
+        $getStmt->execute();
+        $orderRow = $getStmt->get_result()->fetch_assoc();
+        $getStmt->close();
+
+        if (!$orderRow) {
+            return $this->jsonResponse(['success' => false, 'message' => 'Order not found.']);
+        }
+
+        $prevStatus = $orderRow['status'] ?? '';
+        $itemId = (int)($orderRow['item_id'] ?? 0);
+
+        $this->conn->begin_transaction();
+        try {
+            $sql = "UPDATE orders SET status = ? WHERE id = ?";
+            $stmt = $this->conn->prepare($sql);
+            $stmt->bind_param("si", $status, $order_id);
+            $success = $stmt->execute();
+            $stmt->close();
+
+            $restoredStatuses = ['Returned', 'Cancelled'];
+            if ($success && $itemId > 0 && in_array($status, $restoredStatuses, true) && !in_array($prevStatus, $restoredStatuses, true)) {
+                $restoreSql = "UPDATE items SET quantity = quantity + 1 WHERE id = ?";
+                $restoreStmt = $this->conn->prepare($restoreSql);
+                $restoreStmt->bind_param("i", $itemId);
+                $restoreStmt->execute();
+                $restoreStmt->close();
+            }
+
+            $this->conn->commit();
+            return $this->jsonResponse([
+                'success' => $success,
+                'status' => $status
+            ]);
+        } catch (Throwable $e) {
+            $this->conn->rollback();
+            return $this->jsonResponse(['success' => false]);
+        }
     }
 }
 ?>

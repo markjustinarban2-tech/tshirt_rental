@@ -46,6 +46,23 @@ switch ($op) {
         echo $system->deleteItem($_POST['id'] ?? 0);
         break;
 
+    case 'update_stock':
+        echo $system->updateItemStock($_POST['id'] ?? 0, $_POST['quantity'] ?? 0);
+        break;
+
+    case 'update_item':
+        echo $system->updateItem(
+            $_POST['id'] ?? 0,
+            $_POST['category_id'] ?? 1,
+            $_POST['name'] ?? '',
+            $_POST['size'] ?? 'M',
+            $_POST['color'] ?? 'Black',
+            $_POST['price'] ?? $_POST['price_per_day'] ?? 0,
+            $_POST['quantity'] ?? 0,
+            $_FILES
+        );
+        break;
+
     case 'place_order':
         echo $system->placeOrder(
             $_POST['username'] ?? '',
@@ -66,9 +83,5 @@ switch ($op) {
     default:
         echo json_encode(['success' => false, 'message' => 'Unknown operation: ' . $op]);
         break;
-    
-    case 'update_stock':
-    echo $system->updateItemStock($_POST['id'] ?? 0, $_POST['quantity'] ?? 0);
-    break;
 }
 ?>
