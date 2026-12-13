@@ -10,6 +10,10 @@ class RentalSystem extends Database {
         return json_encode($payload);
     }
 
+    private function getUploadsDir() {
+        return __DIR__ . '/../uploads/';
+    }
+
     private function getUploadsBaseUrl() {
         $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
             || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
@@ -19,6 +23,106 @@ class RentalSystem extends Database {
         $projectRoot = preg_replace('#/API$#', '', $scriptDir);
 
         return "{$scheme}://{$host}{$projectRoot}/uploads/";
+    }
+
+    private function resolveImageUrl($filename, $subDir = '') {
+        $cleanName = basename(trim((string)$filename));
+        if ($cleanName === '' || $cleanName === 'default.png') {
+            return '';
+        }
+
+        $relPath = $subDir !== '' ? rtrim($subDir, '/') . '/' . $cleanName : $cleanName;
+        $diskPath = $this->getUploadsDir() . $relPath;
+        if (!is_file($diskPath)) {
+            return '';
+        }
+
+        $encodedPath = ($subDir !== '' ? rawurlencode(trim($subDir, '/')) . '/' : '') . rawurlencode($cleanName);
+        return $this->getUploadsBaseUrl() . $encodedPath;
+    }
+
+    private function saveUploadedImage($file, $fieldName = 'image', $subDir = '', $prefix = '', &$errorReason = '') {
+        $errorReason = '';
+        $targetDir = $this->getUploadsDir() . ($subDir !== '' ? rtrim($subDir, '/') . '/' : '');
+
+        if (!is_dir($targetDir) && !@mkdir($targetDir, 0775, true) && !is_dir($targetDir)) {
+            $errorReason = 'Failed to create upload directory.';
+            return null;
+        }
+
+        if (!is_writable($targetDir)) {
+            @chmod($targetDir, 0775);
+        }
+
+        if (!isset($file[$fieldName]) || !is_array($file[$fieldName])) {
+            return null;
+        }
+
+        $uploadErr = (int)($file[$fieldName]['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($uploadErr === UPLOAD_ERR_NO_FILE) {
+            return null;
+        }
+
+        if ($uploadErr !== UPLOAD_ERR_OK) {
+            $errorReason = "Upload error code: {$uploadErr}";
+            return null;
+        }
+
+        $tmpName = $file[$fieldName]['tmp_name'] ?? '';
+        if ($tmpName === '' || !is_uploaded_file($tmpName)) {
+            $errorReason = 'Invalid uploaded temporary file.';
+            return null;
+        }
+
+        $origName = $file[$fieldName]['name'] ?? 'image.jpg';
+        $ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
+        $allowedExt = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+        if (!in_array($ext, $allowedExt, true)) {
+            $ext = 'jpg';
+        }
+
+        $fileName = ($prefix !== '' ? $prefix . '_' : '') . time() . '_' . uniqid() . '.' . $ext;
+        $destination = $targetDir . $fileName;
+
+        if (!@move_uploaded_file($tmpName, $destination)) {
+            $errorReason = 'Failed to move uploaded file to destination.';
+            return null;
+        }
+
+        return $fileName;
+    }
+
+    private function saveBase64Image($base64Data, $subDir = '', $prefix = '') {
+        $raw = trim((string)$base64Data);
+        if ($raw === '') {
+            return null;
+        }
+
+        $ext = 'jpg';
+        if (preg_match('/^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/s', $raw, $matches)) {
+            $mimeExt = strtolower($matches[1]);
+            $ext = $mimeExt === 'jpeg' ? 'jpg' : (in_array($mimeExt, ['jpg', 'png', 'webp', 'gif'], true) ? $mimeExt : 'jpg');
+            $raw = $matches[2];
+        }
+
+        $decoded = base64_decode($raw, true);
+        if ($decoded === false || strlen($decoded) === 0) {
+            return null;
+        }
+
+        $targetDir = $this->getUploadsDir() . ($subDir !== '' ? rtrim($subDir, '/') . '/' : '');
+        if (!is_dir($targetDir) && !@mkdir($targetDir, 0775, true) && !is_dir($targetDir)) {
+            return null;
+        }
+
+        $fileName = ($prefix !== '' ? $prefix . '_' : '') . time() . '_' . uniqid() . '.' . $ext;
+        $destination = $targetDir . $fileName;
+
+        if (@file_put_contents($destination, $decoded) === false) {
+            return null;
+        }
+
+        return $fileName;
     }
 
     // 1. User Login
@@ -73,16 +177,8 @@ class RentalSystem extends Database {
         }
         $checkStmt->close();
 
-        $avatarName = '';
-        if (isset($file['avatar']) && $file['avatar']['error'] == 0) {
-            $targetDir = __DIR__ . "/../uploads/avatars/";
-            if (!is_dir($targetDir)) {
-                mkdir($targetDir, 0775, true);
-            }
-            $ext = strtolower(pathinfo($file['avatar']['name'], PATHINFO_EXTENSION)) ?: 'jpg';
-            $avatarName = "avatar_" . time() . "_" . uniqid() . "." . $ext;
-            move_uploaded_file($file['avatar']['tmp_name'], $targetDir . $avatarName);
-        }
+        $uploadErr = '';
+        $avatarName = $this->saveUploadedImage($file, 'avatar', 'avatars', 'avatar', $uploadErr) ?? '';
 
         $sql = "INSERT INTO users (username, Password, Role, FullName) VALUES (?, ?, ?, ?)";
         $stmt = $this->conn->prepare($sql);
@@ -97,7 +193,7 @@ class RentalSystem extends Database {
                 'username' => $username,
                 'Role' => $role,
                 'FullName' => $fullName,
-                'avatar_url' => $avatarName !== '' ? $this->getUploadsBaseUrl() . "avatars/" . $avatarName : ''
+                'avatar_url' => $avatarName !== '' ? $this->resolveImageUrl($avatarName, 'avatars') : ''
             ]);
         }
 
@@ -135,16 +231,13 @@ class RentalSystem extends Database {
         $sql = "SELECT * FROM items ORDER BY id DESC";
         $res = $this->conn->query($sql);
         $items = [];
-        $baseUrl = $this->getUploadsBaseUrl();
 
         if ($res) {
             while ($row = $res->fetch_assoc()) {
                 $catId = (int)($row['category_id'] ?? 1);
                 $row['category_name'] = $categoryMap[$catId] ?? 'Casual Tee';
                 $img = trim($row['image'] ?? '');
-                $row['image_url'] = ($img !== '' && $img !== 'default.png')
-                    ? $baseUrl . rawurlencode($img)
-                    : '';
+                $row['image_url'] = $this->resolveImageUrl($img);
                 $items[] = $row;
             }
         }
@@ -152,19 +245,34 @@ class RentalSystem extends Database {
     }
 
     // 4. Add Item with Image Upload
-    public function addItemWithImage($category_id, $name, $size, $color, $price, $file, $quantity = 10) {
-        $imageName = "default.png";
+    public function addItemWithImage($category_id, $name, $size, $color, $price, $file, $quantity = 10, $imageBase64 = '') {
+        $name = trim((string)$name);
+        $size = trim((string)$size) ?: 'M';
+        $color = trim((string)$color) ?: 'Black';
 
-        if (isset($file['image']) && $file['image']['error'] == 0) {
-            $targetDir = __DIR__ . "/../uploads/";
-            if (!is_dir($targetDir)) {
-                mkdir($targetDir, 0775, true);
+        if ($name === '') {
+            return $this->jsonResponse([
+                'success' => false,
+                'message' => 'T-shirt name is required.'
+            ]);
+        }
+
+        $imageName = 'default.png';
+        $uploadWarning = '';
+
+        $uploadErr = '';
+        $savedFile = $this->saveUploadedImage($file, 'image', '', 'tee', $uploadErr);
+        if ($savedFile !== null) {
+            $imageName = $savedFile;
+        } else {
+            if ($uploadErr !== '') {
+                $uploadWarning = $uploadErr;
             }
-            $ext = strtolower(pathinfo($file['image']['name'], PATHINFO_EXTENSION)) ?: 'jpg';
-            $imageName = time() . "_" . uniqid() . "." . $ext;
-            $targetFilePath = $targetDir . $imageName;
-
-            move_uploaded_file($file['image']['tmp_name'], $targetFilePath);
+            $savedB64 = $this->saveBase64Image($imageBase64, '', 'tee');
+            if ($savedB64 !== null) {
+                $imageName = $savedB64;
+                $uploadWarning = '';
+            }
         }
 
         $category_id = (int)$category_id;
@@ -178,13 +286,14 @@ class RentalSystem extends Database {
         $success = $stmt->execute();
         $stmt->close();
 
-        $imageUrl = ($imageName !== '' && $imageName !== 'default.png')
-            ? $this->getUploadsBaseUrl() . rawurlencode($imageName)
-            : '';
+        $imageUrl = $this->resolveImageUrl($imageName);
+        $message = $success
+            ? ($uploadWarning !== '' ? "T-shirt published (no image saved: {$uploadWarning})." : 'T-shirt published!')
+            : 'Failed to save item.';
 
         return $this->jsonResponse([
             'success' => $success,
-            'message' => $success ? 'T-shirt published!' : 'Failed to save item.',
+            'message' => $message,
             'image' => $imageName,
             'image_url' => $imageUrl
         ]);
@@ -220,12 +329,12 @@ class RentalSystem extends Database {
     }
 
     // 5c. Edit / Update Full Item Details (Admin)
-    public function updateItem($id, $category_id, $name, $size, $color, $price, $quantity, $file = []) {
+    public function updateItem($id, $category_id, $name, $size, $color, $price, $quantity, $file = [], $imageBase64 = '') {
         $id = (int)$id;
         $category_id = (int)$category_id;
-        $name = trim($name);
-        $size = trim($size);
-        $color = trim($color);
+        $name = trim((string)$name);
+        $size = trim((string)$size);
+        $color = trim((string)$color);
         $price = max(0, (float)$price);
         $quantity = max(0, (int)$quantity);
 
@@ -250,21 +359,26 @@ class RentalSystem extends Database {
             ]);
         }
 
-        $imageName = $existing['image'] ?: 'default.png';
+        $oldImageName = basename(trim((string)($existing['image'] ?? 'default.png'))) ?: 'default.png';
+        $imageName = $oldImageName;
+        $uploadWarning = '';
 
-        if (isset($file['image']) && $file['image']['error'] == 0) {
-            $targetDir = __DIR__ . "/../uploads/";
-            if (!is_dir($targetDir)) {
-                mkdir($targetDir, 0775, true);
-            }
-            $ext = strtolower(pathinfo($file['image']['name'], PATHINFO_EXTENSION)) ?: 'jpg';
-            $newImageName = time() . "_" . uniqid() . "." . $ext;
-            if (move_uploaded_file($file['image']['tmp_name'], $targetDir . $newImageName)) {
-                if ($imageName !== '' && $imageName !== 'default.png' && file_exists($targetDir . $imageName)) {
-                    @unlink($targetDir . $imageName);
+        $uploadErr = '';
+        $newImageName = $this->saveUploadedImage($file, 'image', '', 'tee', $uploadErr);
+        if ($newImageName === null && trim((string)$imageBase64) !== '') {
+            $newImageName = $this->saveBase64Image($imageBase64, '', 'tee');
+        }
+
+        if ($newImageName !== null) {
+            if ($oldImageName !== '' && $oldImageName !== 'default.png') {
+                $oldPath = $this->getUploadsDir() . $oldImageName;
+                if (is_file($oldPath)) {
+                    @unlink($oldPath);
                 }
-                $imageName = $newImageName;
             }
+            $imageName = $newImageName;
+        } elseif ($uploadErr !== '') {
+            $uploadWarning = $uploadErr;
         }
 
         $sql = "UPDATE items
@@ -275,13 +389,14 @@ class RentalSystem extends Database {
         $success = $stmt->execute();
         $stmt->close();
 
-        $imageUrl = ($imageName !== '' && $imageName !== 'default.png')
-            ? $this->getUploadsBaseUrl() . rawurlencode($imageName)
-            : '';
+        $imageUrl = $this->resolveImageUrl($imageName);
+        $message = $success
+            ? ($uploadWarning !== '' ? "T-shirt updated (image not changed: {$uploadWarning})." : 'T-shirt updated!')
+            : 'Failed to update t-shirt.';
 
         return $this->jsonResponse([
             'success' => $success,
-            'message' => $success ? 'T-shirt updated!' : 'Failed to update t-shirt.',
+            'message' => $message,
             'image' => $imageName,
             'image_url' => $imageUrl
         ]);
@@ -375,7 +490,6 @@ class RentalSystem extends Database {
 
     // 7. Display Orders (All for Admin or filtered by username for Customer)
     public function displayOrders($username = null) {
-        $baseUrl = $this->getUploadsBaseUrl();
         if ($username !== null && trim($username) !== '') {
             $u = trim($username);
             $sql = "SELECT o.*, i.name AS item_name, i.image AS item_image, i.size AS item_size, i.color AS item_color, i.price_per_day
@@ -396,12 +510,12 @@ class RentalSystem extends Database {
         }
 
         $orders = [];
-        while ($row = $res->fetch_assoc()) {
-            $img = trim($row['item_image'] ?? '');
-            $row['item_image_url'] = ($img !== '' && $img !== 'default.png')
-                ? $baseUrl . rawurlencode($img)
-                : '';
-            $orders[] = $row;
+        if ($res) {
+            while ($row = $res->fetch_assoc()) {
+                $img = trim($row['item_image'] ?? '');
+                $row['item_image_url'] = $this->resolveImageUrl($img);
+                $orders[] = $row;
+            }
         }
         return $this->jsonResponse($orders);
     }
@@ -453,4 +567,3 @@ class RentalSystem extends Database {
         }
     }
 }
-?>

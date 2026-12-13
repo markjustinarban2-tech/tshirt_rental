@@ -1,4 +1,5 @@
 <?php
+ob_start();
 header('Content-Type: application/json');
 header('Access-Control-Allow-Origin: *');
 
@@ -38,7 +39,8 @@ switch ($op) {
             $_POST['color'] ?? 'Black',
             $_POST['price'] ?? 0,
             $_FILES,
-            $_POST['quantity'] ?? 10
+            $_POST['quantity'] ?? 10,
+            $_POST['image_base64'] ?? ''
         );
         break;
 
@@ -59,7 +61,8 @@ switch ($op) {
             $_POST['color'] ?? 'Black',
             $_POST['price'] ?? $_POST['price_per_day'] ?? 0,
             $_POST['quantity'] ?? 0,
-            $_FILES
+            $_FILES,
+            $_POST['image_base64'] ?? ''
         );
         break;
 
@@ -73,7 +76,7 @@ switch ($op) {
         break;
 
     case 'display_orders':
-        echo $system->displayOrders($_POST['username'] ?? null);
+        echo $system->displayOrders($_POST['username'] ?? $_GET['username'] ?? null);
         break;
 
     case 'update_order_status':
@@ -84,4 +87,3 @@ switch ($op) {
         echo json_encode(['success' => false, 'message' => 'Unknown operation: ' . $op]);
         break;
 }
-?>
