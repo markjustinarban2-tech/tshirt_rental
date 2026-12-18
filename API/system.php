@@ -83,6 +83,40 @@ switch ($op) {
         echo $system->updateOrderStatus($_POST['order_id'] ?? 0, $_POST['status'] ?? 'New');
         break;
 
+    case 'image':
+        $file = basename($_GET['file'] ?? $_POST['file'] ?? '');
+        $subDir = (($_GET['dir'] ?? $_POST['dir'] ?? '') === 'avatars') ? 'avatars/' : '';
+        $baseUploads = realpath(__DIR__ . '/../uploads');
+        $targetPath = $baseUploads ? realpath($baseUploads . '/' . $subDir . $file) : false;
+
+        if (
+            $file === '' ||
+            $baseUploads === false ||
+            $targetPath === false ||
+            strpos($targetPath, $baseUploads . DIRECTORY_SEPARATOR) !== 0 ||
+            !is_file($targetPath)
+        ) {
+            http_response_code(404);
+            exit;
+        }
+
+        $ext = strtolower(pathinfo($targetPath, PATHINFO_EXTENSION));
+        $mimes = [
+            'jpg' => 'image/jpeg',
+            'jpeg' => 'image/jpeg',
+            'png' => 'image/png',
+            'webp' => 'image/webp',
+            'gif' => 'image/gif',
+        ];
+
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        header('Access-Control-Allow-Origin: *');
+        header('Content-Type: ' . ($mimes[$ext] ?? 'application/octet-stream'));
+        readfile($targetPath);
+        exit;
+
     default:
         echo json_encode(['success' => false, 'message' => 'Unknown operation: ' . $op]);
         break;
